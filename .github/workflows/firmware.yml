@@ -284,6 +284,9 @@ jobs:
             cp -f "$apk_file" "$build_dir/packages/$canonical"
           done
           shopt -u nullglob
+          echo "Testing local APK index generation with host apk..."
+          "$apk_host" mkndx --allow-untrusted --output "$RUNNER_TEMP/test-packages.adb" "$build_dir/packages"/*.apk
+          rm -f "$RUNNER_TEMP/test-packages.adb"
           mapfile -t packages < "$RUNNER_TEMP/packages.txt"
           make -C "$build_dir" image PROFILE=generic ROOTFS_PARTSIZE="$ROOTFS_MIB" \
             PACKAGES="${packages[*]}" \

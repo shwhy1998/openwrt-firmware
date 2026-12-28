@@ -270,7 +270,12 @@ jobs:
           fetched_apks=("$third_party"/*/*.apk)
           test "${#fetched_apks[@]}" -eq 5
           for apk_file in "${fetched_apks[@]}"; do
-            canonical=$("$apk_host" adbdump "$apk_file" | awk '/^name:/{n=$2} /^version:/{v=$2} n && v {print n "-" v ".apk"; exit}')
+            canonical=$("$apk_host" adbdump "$apk_file" 2>/dev/null |
+              awk '/^name:/{n=$2} /^version:/{v=$2} n && v {print n "-" v ".apk"; exit}' || true)
+            if [[ -z "$canonical" ]]; then
+              canonical=$(tar -xOzf "$apk_file" .PKGINFO 2>/dev/null |
+                awk -F' = ' '$1=="pkgname"{n=$2} $1=="pkgver"{v=$2} n && v {print n "-" v ".apk"; exit}' || true)
+            fi
             if [[ -z "$canonical" ]]; then
               echo "::error::Failed to inspect APK metadata for $apk_file"
               exit 1

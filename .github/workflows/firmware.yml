@@ -265,25 +265,86 @@ jobs:
             --pattern 'luci-i18n-rtp2httpd-zh-cn-*.apk' \
             --dir "$third_party/rtp2httpd"
           apk_host="$build_dir/staging_dir/host/bin/apk"
-          mkdir -p "$build_dir/packages"
-          shopt -s nullglob
-          fetched_apks=("$third_party"/*/*.apk)
-          test "${#fetched_apks[@]}" -eq 5
-          for apk_file in "${fetched_apks[@]}"; do
-            canonical=$("$apk_host" adbdump "$apk_file" 2>/dev/null |
-              awk '/^[[:space:]]*name:[[:space:]]*/ && !n {n=$2; gsub(/^["'\'']|["'\'']$/, "", n)} /^[[:space:]]*version:[[:space:]]*/ && !v {v=$2; gsub(/^["'\'']|["'\'']$/, "", v)} n && v {print n "-" v ".apk"; exit}' || true)
-            if [[ -z "$canonical" ]]; then
-              canonical=$(tar -xOzf "$apk_file" .PKGINFO 2>/dev/null |
-                awk -F' = ' '$1=="pkgname"{n=$2} $1=="pkgver"{v=$2} n && v {print n "-" v ".apk"; exit}' || true)
-            fi
-            if [[ -z "$canonical" ]]; then
-              echo "::error::Failed to inspect APK metadata for $apk_file"
-              exit 1
-            fi
-            echo "Bundling local APK: $(basename "$apk_file") -> $canonical"
-            cp -f "$apk_file" "$build_dir/packages/$canonical"
-          done
-          shopt -u nullglob
+          python3 - "$apk_host" "$third_party" "$build_dir/packages" <<'PY'
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          from pathlib import Path
+
+          apk_host = sys.argv[1]
+          src_root = Path(sys.argv[2])
+          dst_dir = Path(sys.argv[3])
+          dst_dir.mkdir(parents=True, exist_ok=True)
+
+          apks = sorted(src_root.glob("*/*.apk"))
+          if len(apks) != 5:
+              sys.exit(f"Expected 5 third-party APKs, found {len(apks)}: {apks}")
+
+          for apk_file in apks:
+              probe = subprocess.run([apk_host, "adbdump", str(apk_file)], capture_output=True, text=True)
+              if probe.returncode == 0:
+                  m_name = re.search(r"^\s*name:\s*['\"]?([^\s'\"]+)", probe.stdout, re.M)
+                  m_ver = re.search(r"^\s*version:\s*['\"]?([^\s'\"]+)", probe.stdout, re.M)
+                  if not (m_name and m_ver):
+                      sys.exit(f"Failed to parse adbdump metadata for {apk_file}")
+                  canonical = f"{m_name.group(1)}-{m_ver.group(1)}.apk"
+                  print(f"Bundling native APK v3: {apk_file.name} -> {canonical}")
+                  shutil.copy2(apk_file, dst_dir / canonical)
+                  continue
+
+              # APK v2 (concatenated gzip tar streams: control + data): extract all streams with GNU tar -i
+              with tempfile.TemporaryDirectory() as td:
+                  data_dir = Path(td) / "files"
+                  data_dir.mkdir()
+                  subprocess.run(["tar", "-i", "-xzf", str(apk_file), "-C", str(data_dir)], check=True)
+                  pinfo = data_dir / ".PKGINFO"
+                  if not pinfo.is_file():
+                      sys.exit(f"Missing .PKGINFO in {apk_file}")
+                  pkginfo_text = pinfo.read_text(encoding="utf-8")
+                  for dot in list(data_dir.glob(".*")):
+                      if dot.is_dir():
+                          shutil.rmtree(dot)
+                      else:
+                          dot.unlink()
+
+                  meta = {}
+                  depends = []
+                  for line in pkginfo_text.splitlines():
+                      line = line.strip()
+                      if not line or line.startswith("#") or " = " not in line:
+                          continue
+                      k, v = line.split(" = ", 1)
+                      if k == "depend":
+                          depends.append(v.strip())
+                      else:
+                          meta[k.strip()] = v.strip()
+
+                  name = meta.get("pkgname")
+                  ver = meta.get("pkgver")
+                  arch = meta.get("arch", "x86_64")
+                  if not (name and ver):
+                      sys.exit(f"Incomplete .PKGINFO in {apk_file}: {meta}")
+
+                  canonical = f"{name}-{ver}.apk"
+                  cmd = [
+                      apk_host, "mkpkg",
+                      "--info", f"name:{name}",
+                      "--info", f"version:{ver}",
+                      "--info", f"arch:{arch}",
+                  ]
+                  if meta.get("pkgdesc"):
+                      cmd += ["--info", f"description:{meta['pkgdesc']}"]
+                  if meta.get("license"):
+                      cmd += ["--info", f"license:{meta['license']}"]
+                  if depends:
+                      cmd += ["--info", f"depends:{' '.join(depends)}"]
+                  cmd += ["--files", str(data_dir), "--output", str(dst_dir / canonical)]
+                  print(f"Repacking APK v2 -> v3: {apk_file.name} -> {canonical}")
+                  subprocess.run(cmd, check=True)
+          PY
           echo "Testing local APK index generation with host apk..."
           "$apk_host" mkndx --allow-untrusted --output "$RUNNER_TEMP/test-packages.adb" "$build_dir/packages"/*.apk
           rm -f "$RUNNER_TEMP/test-packages.adb"

@@ -101,13 +101,20 @@ jobs:
             ca-bundle ca-certificates zoneinfo-core zoneinfo-asia
             luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
             -dnsmasq dnsmasq-full -dropbear openssh-server openssh-sftp-server
-            open-vm-tools kmod-vmxnet3 kmod-tun kmod-nft-tproxy kmod-nft-socket
+            open-vm-tools kmod-vmxnet3 kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-queue
             ddns-scripts-dnspod-v3 acme-acmesh-dnsapi
             curl jq tcpdump conntrack bind-host
           )
-          for app in ddns acme upnp banip ttyd uhttpd; do
+          for app in ddns acme uhttpd; do
             packages+=("luci-app-$app" "luci-i18n-$app-zh-cn")
           done
+          packages+=(
+            luci-app-dnslab
+            luci-app-proxylab
+            rtp2httpd
+            luci-app-rtp2httpd
+            luci-i18n-rtp2httpd-zh-cn
+          )
           printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/packages.txt"
           echo "digest=$(sha256sum "$RUNNER_TEMP/packages.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
@@ -147,6 +154,8 @@ jobs:
         if: steps.version.outputs.build == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          PLUGINS_RELEASE_TOKEN: ${{ secrets.PLUGINS_RELEASE_TOKEN }}
         run: |
           source_url="$UPSTREAM/$VERSION/targets/x86/64"
           archive="openwrt-imagebuilder-$VERSION-x86-64.Linux-x86_64.tar.zst"
@@ -237,6 +246,39 @@ jobs:
           else:
               print("ImageBuilder disk generator has changed; using its default writes")
           PY
+          if [[ -z "$PLUGINS_RELEASE_TOKEN" ]]; then
+            echo '::error::Missing PLUGINS_RELEASE_TOKEN secret required to download private plugin releases (luci-app-dnslab, luci-app-proxylab).'
+            exit 1
+          fi
+          third_party="$RUNNER_TEMP/third-party-apks"
+          rm -rf "$third_party"
+          mkdir -p "$third_party/dnslab" "$third_party/proxylab" "$third_party/rtp2httpd"
+          GH_TOKEN="$PLUGINS_RELEASE_TOKEN" gh release download --repo shwhy1998/luci-app-dnslab \
+            --pattern 'luci-app-dnslab-*.apk' --pattern 'SHA256SUMS.txt' --dir "$third_party/dnslab"
+          (cd "$third_party/dnslab" && sha256sum --check --ignore-missing --strict SHA256SUMS.txt)
+          GH_TOKEN="$PLUGINS_RELEASE_TOKEN" gh release download --repo shwhy1998/luci-app-proxylab \
+            --pattern 'luci-app-proxylab*x86_64.apk' --pattern 'SHA256SUMS.txt' --dir "$third_party/proxylab"
+          (cd "$third_party/proxylab" && sha256sum --check --ignore-missing --strict SHA256SUMS.txt)
+          gh release download --repo stackia/rtp2httpd \
+            --pattern 'rtp2httpd-*_x86_64.apk' \
+            --pattern 'luci-app-rtp2httpd-*.apk' \
+            --pattern 'luci-i18n-rtp2httpd-zh-cn-*.apk' \
+            --dir "$third_party/rtp2httpd"
+          apk_host="$build_dir/staging_dir/host/bin/apk"
+          mkdir -p "$build_dir/packages"
+          shopt -s nullglob
+          fetched_apks=("$third_party"/*/*.apk)
+          test "${#fetched_apks[@]}" -eq 5
+          for apk_file in "${fetched_apks[@]}"; do
+            canonical=$("$apk_host" adbdump "$apk_file" | awk '/^name:/{n=$2} /^version:/{v=$2} n && v {print n "-" v ".apk"; exit}')
+            if [[ -z "$canonical" ]]; then
+              echo "::error::Failed to inspect APK metadata for $apk_file"
+              exit 1
+            fi
+            echo "Bundling local APK: $(basename "$apk_file") -> $canonical"
+            cp -f "$apk_file" "$build_dir/packages/$canonical"
+          done
+          shopt -u nullglob
           mapfile -t packages < "$RUNNER_TEMP/packages.txt"
           make -C "$build_dir" image PROFILE=generic ROOTFS_PARTSIZE="$ROOTFS_MIB" \
             PACKAGES="${packages[*]}" \
@@ -315,10 +357,15 @@ jobs:
           read_image() {
             sudo debugfs -R "cat $1" "$rootfs" 2>/dev/null
           }
-          for catalog in base firewall package-manager ddns acme upnp banip ttyd uhttpd; do
+          for catalog in base firewall package-manager ddns acme uhttpd rtp2httpd; do
             sudo debugfs -R "stat /usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
+          for bin in /usr/bin/AdGuardHome /usr/bin/proxylab-ctl /usr/bin/rtp2httpd; do
+            sudo debugfs -R "stat $bin" "$rootfs" 2>/dev/null |
+              grep -Fq 'Type: regular'
+          done
+          echo 'Confirmed bundled third-party plugin binaries (AdGuardHome, proxylab-ctl, rtp2httpd)'
           read_image /etc/ssl/certs/ca-certificates.crt | grep -Fx -- '-----BEGIN CERTIFICATE-----' > /dev/null
           sudo debugfs -R 'ls -p /etc/ssl/certs' "$rootfs" 2>/dev/null |
             grep -E '/[^/]+\.crt/' | grep -Fv '/ca-certificates.crt/' > /dev/null
@@ -373,7 +420,7 @@ jobs:
             echo '::error::main changed during the build. Run the workflow from the latest main commit.'
             exit 1
           fi
-          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH 和 VMware 工具，APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
+          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、rtp2httpd），APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
           if [[ "$STAGE_REPLACEMENT" == true ]]; then
             gh release create "staging-$TAG-$GITHUB_RUN_ID" --target "$GITHUB_SHA" \
               --draft --title "OpenWrt $VERSION" --notes "$notes" \

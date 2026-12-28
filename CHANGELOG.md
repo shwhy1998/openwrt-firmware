@@ -1,5 +1,16 @@
 # 更新记录
 
+## 未发布
+
+### 新增
+
+- 预装内核模块 `kmod-nft-queue`。
+- 构建时拉取并预装第三方插件 APK：`luci-app-dnslab`、`luci-app-proxylab`、`rtp2httpd`（含 `luci-app-rtp2httpd` 与简体中文语言包），并校验内置二进制与语言包。
+
+### 移除
+
+- 移除预装的 `luci-app-upnp`、`luci-app-banip`、`luci-app-ttyd` 及对应中文语言包。
+
 ## OpenWrt 25.12.7 · 2026-12-26 OpenSSL 版
 
 ### 新增

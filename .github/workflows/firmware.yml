@@ -111,6 +111,7 @@ jobs:
           packages+=(
             luci-app-dnslab
             luci-app-proxylab
+            luci-app-guardlab
             rtp2httpd
             luci-app-rtp2httpd
             luci-i18n-rtp2httpd-zh-cn
@@ -252,13 +253,16 @@ jobs:
           fi
           third_party="$RUNNER_TEMP/third-party-apks"
           rm -rf "$third_party"
-          mkdir -p "$third_party/dnslab" "$third_party/proxylab" "$third_party/rtp2httpd"
+          mkdir -p "$third_party/dnslab" "$third_party/proxylab" "$third_party/guardlab" "$third_party/rtp2httpd"
           GH_TOKEN="$PLUGINS_RELEASE_TOKEN" gh release download --repo shwhy1998/luci-app-dnslab \
             --pattern 'luci-app-dnslab-*.apk' --pattern 'SHA256SUMS.txt' --dir "$third_party/dnslab"
           (cd "$third_party/dnslab" && sha256sum --check --ignore-missing --strict SHA256SUMS.txt)
           GH_TOKEN="$PLUGINS_RELEASE_TOKEN" gh release download --repo shwhy1998/luci-app-proxylab \
             --pattern 'luci-app-proxylab*x86_64.apk' --pattern 'SHA256SUMS.txt' --dir "$third_party/proxylab"
           (cd "$third_party/proxylab" && sha256sum --check --ignore-missing --strict SHA256SUMS.txt)
+          gh release download --repo shwhy1998/luci-app-guardlab \
+            --pattern 'luci-app-guardlab*x86_64.apk' --pattern 'SHA256SUMS.txt' --dir "$third_party/guardlab"
+          (cd "$third_party/guardlab" && sha256sum --check --ignore-missing --strict SHA256SUMS.txt)
           gh release download --repo stackia/rtp2httpd \
             --pattern 'rtp2httpd-*_x86_64.apk' \
             --pattern 'luci-app-rtp2httpd-*.apk' \
@@ -280,8 +284,8 @@ jobs:
           dst_dir.mkdir(parents=True, exist_ok=True)
 
           apks = sorted(src_root.glob("*/*.apk"))
-          if len(apks) != 5:
-              sys.exit(f"Expected 5 third-party APKs, found {len(apks)}: {apks}")
+          if len(apks) != 6:
+              sys.exit(f"Expected 6 third-party APKs, found {len(apks)}: {apks}")
 
           for apk_file in apks:
               probe = subprocess.run([apk_host, "adbdump", str(apk_file)], capture_output=True, text=True)
@@ -430,11 +434,11 @@ jobs:
             sudo debugfs -R "stat /usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
-          for bin in /usr/bin/AdGuardHome /usr/bin/proxylab-ctl /usr/bin/rtp2httpd; do
+          for bin in /usr/bin/AdGuardHome /usr/bin/proxylab-ctl /usr/bin/guardlab-ctl /usr/bin/rtp2httpd; do
             sudo debugfs -R "stat $bin" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
-          echo 'Confirmed bundled third-party plugin binaries (AdGuardHome, proxylab-ctl, rtp2httpd)'
+          echo 'Confirmed bundled third-party plugin binaries (AdGuardHome, proxylab-ctl, guardlab-ctl, rtp2httpd)'
           read_image /etc/ssl/certs/ca-certificates.crt | grep -Fx -- '-----BEGIN CERTIFICATE-----' > /dev/null
           sudo debugfs -R 'ls -p /etc/ssl/certs' "$rootfs" 2>/dev/null |
             grep -E '/[^/]+\.crt/' | grep -Fv '/ca-certificates.crt/' > /dev/null
@@ -489,7 +493,7 @@ jobs:
             echo '::error::main changed during the build. Run the workflow from the latest main commit.'
             exit 1
           fi
-          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、rtp2httpd），APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
+          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、guardlab、rtp2httpd），APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
           if [[ "$STAGE_REPLACEMENT" == true ]]; then
             gh release create "staging-$TAG-$GITHUB_RUN_ID" --target "$GITHUB_SHA" \
               --draft --title "OpenWrt $VERSION" --notes "$notes" \

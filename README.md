@@ -31,7 +31,7 @@
 | DNS 与 DHCP | `dnsmasq-full` 替代 `dnsmasq` |
 | VMware 与网络 | `open-vm-tools`、`kmod-vmxnet3`、`kmod-tun`、`kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-nft-queue` |
 | 动态域名与证书 | `luci-app-ddns`、`ddns-scripts-dnspod-v3`、`luci-app-acme`、`acme-acmesh-dnsapi` |
-| 扩展插件（Release APK 预装） | `luci-app-dnslab`、`luci-app-proxylab`、`rtp2httpd`（含 `luci-app-rtp2httpd` 及中文语言包） |
+| 扩展插件（Release APK 预装） | `luci-app-dnslab`、`luci-app-proxylab`、`luci-app-guardlab`、`rtp2httpd`（含 `luci-app-rtp2httpd` 及中文语言包） |
 | 远程管理 | `openssh-server` 替代 Dropbear，另含 `openssh-sftp-server`、`luci-app-uhttpd` |
 | 诊断 | `curl`、`jq`、`tcpdump`、`conntrack`、`bind-host` |
 

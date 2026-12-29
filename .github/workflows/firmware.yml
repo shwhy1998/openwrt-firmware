@@ -97,7 +97,7 @@ jobs:
         if: steps.version.outputs.build == 'true'
         run: |
           packages=(
-            -apk-mbedtls apk-openssl -libustream-mbedtls luci-ssl-openssl
+            -apk-mbedtls apk-openssl -libustream-mbedtls libustream-openssl luci-nginx nginx-ssl
             ca-bundle ca-certificates zoneinfo-core zoneinfo-asia
             luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
             -dnsmasq dnsmasq-full -dropbear openssh-server openssh-sftp-server
@@ -105,7 +105,7 @@ jobs:
             ddns-scripts-dnspod-v3 acme-acmesh-dnsapi
             curl jq tcpdump conntrack bind-host
           )
-          for app in ddns acme uhttpd; do
+          for app in ddns acme; do
             packages+=("luci-app-$app" "luci-i18n-$app-zh-cn")
           done
           packages+=(
@@ -365,18 +365,35 @@ jobs:
                 echo "::error::Unexpected package: ${pkg#-}"
                 exit 1
               fi
+            elif [[ "$pkg" == "libustream-openssl" ]]; then
+              if ! grep -Exq 'libustream-openssl[0-9]*' "$RUNNER_TEMP/installed"; then
+                echo "::error::Missing package: $pkg"
+                exit 1
+              fi
             elif ! grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
               echo "::error::Missing package: $pkg"
               exit 1
             fi
           done
-          # luci-ssl-openssl pulls in the ABI-suffixed libustream package.
+          # libustream-openssl resolves to the ABI-suffixed package in the manifest.
           grep -Ex 'libustream-openssl[0-9]*' "$RUNNER_TEMP/installed"
+          for pkg in nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support; do
+            if ! grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
+              echo "::error::Missing nginx/uwsgi package: $pkg"
+              exit 1
+            fi
+          done
+          for pkg in uhttpd uhttpd-mod-ubus luci-light luci-app-uhttpd luci-ssl-openssl; do
+            if grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
+              echo "::error::Unexpected uhttpd/legacy package: $pkg"
+              exit 1
+            fi
+          done
           if grep -Ex 'libustream-mbedtls[0-9]*|luci-ssl|px5g-mbedtls' "$RUNNER_TEMP/installed"; then
             echo '::error::Unexpected mbedTLS backend in the image'
             exit 1
           fi
-          echo 'Confirmed OpenSSL package selection and removal of dnsmasq and dropbear'
+          echo 'Confirmed OpenSSL + nginx/uwsgi package selection and removal of uhttpd, dnsmasq and dropbear'
 
       - name: Verify the EFI image
         id: image
@@ -430,10 +447,17 @@ jobs:
           read_image() {
             sudo debugfs -R "cat $1" "$rootfs" 2>/dev/null
           }
-          for catalog in base firewall package-manager ddns acme uhttpd rtp2httpd; do
+          for catalog in base firewall package-manager ddns acme rtp2httpd; do
             sudo debugfs -R "stat /usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
+          for web_file in /usr/sbin/nginx /usr/sbin/uwsgi /etc/nginx/conf.d/luci.locations /etc/uwsgi/vassals/luci-webui.ini; do
+            sudo debugfs -R "stat $web_file" "$rootfs" 2>/dev/null |
+              grep -Fq 'Type: regular'
+          done
+          sudo debugfs -R 'stat /usr/sbin/uhttpd' "$rootfs" 2>&1 |
+            grep -Fq 'File not found'
+          echo 'Confirmed nginx/uwsgi files present and uhttpd absent'
           for bin in /usr/bin/AdGuardHome /usr/bin/proxylab-ctl /usr/bin/guardlab-ctl /usr/bin/rtp2httpd; do
             sudo debugfs -R "stat $bin" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
@@ -493,7 +517,7 @@ jobs:
             echo '::error::main changed during the build. Run the workflow from the latest main commit.'
             exit 1
           fi
-          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、guardlab、rtp2httpd），APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
+          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、guardlab、rtp2httpd），APK 与 LuCI（Nginx）使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
           if [[ "$STAGE_REPLACEMENT" == true ]]; then
             gh release create "staging-$TAG-$GITHUB_RUN_ID" --target "$GITHUB_SHA" \
               --draft --title "OpenWrt $VERSION" --notes "$notes" \

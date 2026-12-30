@@ -27,12 +27,12 @@
 
 | 用途 | 软件包 |
 |---|---|
-| HTTPS 与证书 | `apk-openssl`、`luci-ssl-openssl`（含 `libustream-openssl`）、`ca-bundle`、`ca-certificates` |
+| HTTPS 与证书 | `apk-openssl`、`libustream-openssl`、`luci-nginx`（含 `nginx-ssl`、`uwsgi`）、`ca-bundle`、`ca-certificates` |
 | DNS 与 DHCP | `dnsmasq-full` 替代 `dnsmasq` |
 | VMware 与网络 | `open-vm-tools`、`kmod-vmxnet3`、`kmod-tun`、`kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-nft-queue` |
 | 动态域名与证书 | `luci-app-ddns`、`ddns-scripts-dnspod-v3`、`luci-app-acme`、`acme-acmesh-dnsapi` |
 | 扩展插件（Release APK 预装） | `luci-app-dnslab`、`luci-app-proxylab`、`luci-app-guardlab`、`rtp2httpd`（含 `luci-app-rtp2httpd` 及中文语言包） |
-| 远程管理 | `openssh-server` 替代 Dropbear，另含 `openssh-sftp-server`、`luci-app-uhttpd` |
+| 远程管理 | `openssh-server` 替代 Dropbear，另含 `openssh-sftp-server` |
 | 诊断 | `curl`、`jq`、`tcpdump`、`conntrack`、`bind-host` |
 
 预装服务不含个人 SSH 公钥、拨号账号、域名凭证或证书。请按需配置各项服务。

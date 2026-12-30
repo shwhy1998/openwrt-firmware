@@ -1,5 +1,23 @@
 # 更新记录
 
+## OpenWrt 25.12.7 · 2026-12-30 Nginx + GuardLab V2 联动版
+
+### 新增
+
+- 镜像清单与 rootfs 校验增加 `nftables-json`、`/usr/bin/nginx-util`、`/usr/sbin/nft` 及 GuardLab V2（`2.x`）前后端资源与默认配置检查。
+
+### 修改
+
+- LuCI 宿主切换为 `luci-nginx` + `nginx-ssl`（含 `nginx-ssl-util`、`uwsgi`），使用 OpenSSL 后端。
+
+### 移除
+
+- 移除 `uhttpd`、`uhttpd-mod-ubus`、`luci-light`、`luci-app-uhttpd` 与 `luci-ssl-openssl`。
+
+### 修复
+
+- APK v2 转原生 APK v3 时保留生命周期钩子脚本（`pre/post-install`、`pre/post-upgrade`、`pre/post-deinstall`），避免第三方插件安装/升级/卸载钩子丢失。
+
 ## OpenWrt 25.12.7 · 2026-12-28 预装扩展插件版
 
 ### 新增

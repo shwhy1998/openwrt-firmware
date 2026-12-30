@@ -97,7 +97,7 @@ jobs:
         if: steps.version.outputs.build == 'true'
         run: |
           packages=(
-            -apk-mbedtls apk-openssl -libustream-mbedtls luci-ssl-openssl
+            -apk-mbedtls apk-openssl -libustream-mbedtls libustream-openssl luci-nginx nginx-ssl
             ca-bundle ca-certificates zoneinfo-core zoneinfo-asia
             luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
             -dnsmasq dnsmasq-full -dropbear openssh-server openssh-sftp-server
@@ -105,7 +105,7 @@ jobs:
             ddns-scripts-dnspod-v3 acme-acmesh-dnsapi
             curl jq tcpdump conntrack bind-host
           )
-          for app in ddns acme uhttpd; do
+          for app in ddns acme; do
             packages+=("luci-app-$app" "luci-i18n-$app-zh-cn")
           done
           packages+=(
@@ -308,6 +308,26 @@ jobs:
                   if not pinfo.is_file():
                       sys.exit(f"Missing .PKGINFO in {apk_file}")
                   pkginfo_text = pinfo.read_text(encoding="utf-8")
+                  hook_names = (
+                      "pre-install",
+                      "post-install",
+                      "pre-upgrade",
+                      "post-upgrade",
+                      "pre-deinstall",
+                      "post-deinstall",
+                  )
+                  scripts_dir = Path(td) / "scripts"
+                  scripts_dir.mkdir()
+                  script_args = []
+                  preserved_hooks = []
+                  for h in hook_names:
+                      src_hook = data_dir / f".{h}"
+                      if src_hook.is_file():
+                          dst_hook = scripts_dir / h
+                          shutil.move(str(src_hook), str(dst_hook))
+                          dst_hook.chmod(0o755)
+                          script_args += ["--script", f"{h}:{dst_hook}"]
+                          preserved_hooks.append(h)
                   for dot in list(data_dir.glob(".*")):
                       if dot.is_dir():
                           shutil.rmtree(dot)
@@ -345,8 +365,9 @@ jobs:
                       cmd += ["--info", f"license:{meta['license']}"]
                   if depends:
                       cmd += ["--info", f"depends:{' '.join(depends)}"]
+                  cmd += script_args
                   cmd += ["--files", str(data_dir), "--output", str(dst_dir / canonical)]
-                  print(f"Repacking APK v2 -> v3: {apk_file.name} -> {canonical}")
+                  print(f"Repacking APK v2 -> v3: {apk_file.name} -> {canonical} (hooks: {','.join(preserved_hooks) or 'none'})")
                   subprocess.run(cmd, check=True)
           PY
           echo "Testing local APK index generation with host apk..."
@@ -365,18 +386,40 @@ jobs:
                 echo "::error::Unexpected package: ${pkg#-}"
                 exit 1
               fi
+            elif [[ "$pkg" == "libustream-openssl" ]]; then
+              if ! grep -Exq 'libustream-openssl[0-9]*' "$RUNNER_TEMP/installed"; then
+                echo "::error::Missing package: $pkg"
+                exit 1
+              fi
             elif ! grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
               echo "::error::Missing package: $pkg"
               exit 1
             fi
           done
-          # luci-ssl-openssl pulls in the ABI-suffixed libustream package.
+          # libustream-openssl resolves to the ABI-suffixed package in the manifest.
           grep -Ex 'libustream-openssl[0-9]*' "$RUNNER_TEMP/installed"
+          for pkg in nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support nftables-json; do
+            if ! grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
+              echo "::error::Missing nginx/uwsgi/nftables package: $pkg"
+              exit 1
+            fi
+          done
+          if ! grep -Exq 'luci-app-guardlab - 2\..*' "${manifests[0]}"; then
+            echo "::error::Expected luci-app-guardlab v2.x in manifest"
+            grep -E '^luci-app-guardlab ' "${manifests[0]}" || true
+            exit 1
+          fi
+          for pkg in uhttpd uhttpd-mod-ubus luci-light luci-app-uhttpd luci-ssl-openssl; do
+            if grep -Fxq -- "$pkg" "$RUNNER_TEMP/installed"; then
+              echo "::error::Unexpected uhttpd/legacy package: $pkg"
+              exit 1
+            fi
+          done
           if grep -Ex 'libustream-mbedtls[0-9]*|luci-ssl|px5g-mbedtls' "$RUNNER_TEMP/installed"; then
             echo '::error::Unexpected mbedTLS backend in the image'
             exit 1
           fi
-          echo 'Confirmed OpenSSL package selection and removal of dnsmasq and dropbear'
+          echo 'Confirmed OpenSSL + nginx/uwsgi package selection and removal of uhttpd, dnsmasq and dropbear'
 
       - name: Verify the EFI image
         id: image
@@ -430,15 +473,37 @@ jobs:
           read_image() {
             sudo debugfs -R "cat $1" "$rootfs" 2>/dev/null
           }
-          for catalog in base firewall package-manager ddns acme uhttpd rtp2httpd; do
+          for catalog in base firewall package-manager ddns acme rtp2httpd; do
             sudo debugfs -R "stat /usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
+          for web_file in /usr/sbin/nginx /usr/bin/nginx-util /usr/sbin/nft /usr/sbin/uwsgi /etc/nginx/conf.d/luci.locations /etc/uwsgi/vassals/luci-webui.ini; do
+            sudo debugfs -R "stat $web_file" "$rootfs" 2>/dev/null |
+              grep -Fq 'Type: regular'
+          done
+          sudo debugfs -R 'stat /usr/sbin/uhttpd' "$rootfs" 2>&1 |
+            grep -Fq 'File not found'
+          echo 'Confirmed nginx/nginx-util/nft/uwsgi files present and uhttpd absent'
           for bin in /usr/bin/AdGuardHome /usr/bin/proxylab-ctl /usr/bin/guardlab-ctl /usr/bin/rtp2httpd; do
             sudo debugfs -R "stat $bin" "$rootfs" 2>/dev/null |
               grep -Fq 'Type: regular'
           done
-          echo 'Confirmed bundled third-party plugin binaries (AdGuardHome, proxylab-ctl, guardlab-ctl, rtp2httpd)'
+          for gl_file in \
+            /usr/share/rpcd/ucode/luci.guardlab \
+            /usr/share/ucode/luci/controller/guardlab.uc \
+            /www/luci-static/resources/guardlab/tab-overview.js \
+            /www/luci-static/resources/guardlab/tab-sites.js \
+            /www/luci-static/resources/guardlab/tab-firewall.js \
+            /www/luci-static/resources/guardlab/tab-events.js \
+            /www/luci-static/resources/guardlab/tab-entry.js \
+            /www/luci-static/resources/view/guardlab/main.js; do
+            sudo debugfs -R "stat $gl_file" "$rootfs" 2>/dev/null |
+              grep -Fq 'Type: regular'
+          done
+          gl_cfg=$(read_image /etc/config/guardlab)
+          grep -Fq "config linkage 'linkage'" <<< "$gl_cfg"
+          grep -Fq "option enabled '0'" <<< "$gl_cfg"
+          echo 'Confirmed bundled third-party plugin binaries and GuardLab V2 assets/defaults'
           read_image /etc/ssl/certs/ca-certificates.crt | grep -Fx -- '-----BEGIN CERTIFICATE-----' > /dev/null
           sudo debugfs -R 'ls -p /etc/ssl/certs' "$rootfs" 2>/dev/null |
             grep -E '/[^/]+\.crt/' | grep -Fv '/ca-certificates.crt/' > /dev/null
@@ -493,7 +558,7 @@ jobs:
             echo '::error::main changed during the build. Run the workflow from the latest main commit.'
             exit 1
           fi
-          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、guardlab、rtp2httpd），APK 与 LuCI 使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
+          notes="基于 OpenWrt $VERSION 官方 ImageBuilder。x86_64 UEFI 裸磁盘镜像，根分区和 ext4 文件系统均为 ${ROOTFS_MIB} MiB。内置简体中文 LuCI、dnsmasq-full、OpenSSH、VMware 工具、kmod-nft-queue 以及预装插件（dnslab、proxylab、guardlab、rtp2httpd），APK 与 LuCI（Nginx）使用 OpenSSL，预装 ca-bundle 和 ca-certificates，APK 使用中科大镜像。未预置 root 密码，请先在隔离网络中通过 LuCI 或控制台设置密码，再连接外网。解压 .img.gz 得到 .img。QEMU TCG 的 max CPU 模式下观察到 sshd 崩溃，实机和 VMware 尚未验证，请保留控制台访问。"
           if [[ "$STAGE_REPLACEMENT" == true ]]; then
             gh release create "staging-$TAG-$GITHUB_RUN_ID" --target "$GITHUB_SHA" \
               --draft --title "OpenWrt $VERSION" --notes "$notes" \

@@ -404,7 +404,7 @@ jobs:
               exit 1
             fi
           done
-          if ! grep -Exq 'luci-app-guardlab 2\..*' "${manifests[0]}"; then
+          if ! grep -Exq 'luci-app-guardlab - 2\..*' "${manifests[0]}"; then
             echo "::error::Expected luci-app-guardlab v2.x in manifest"
             grep -E '^luci-app-guardlab ' "${manifests[0]}" || true
             exit 1
